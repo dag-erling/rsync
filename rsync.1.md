@@ -446,6 +446,7 @@ has its own detailed description later in this manpage.
 --keep-dirlinks, -K      treat symlinked dir on receiver as dir
 --hard-links, -H         preserve hard links
 --perms, -p              preserve permissions
+--file-flags             preserve file flags (aka chflags)
 --executability, -E      preserve executability
 --chmod=CHMOD            affect file and/or directory permissions
 --acls, -A               preserve ACLs (implies --perms)
@@ -487,7 +488,11 @@ has its own detailed description later in this manpage.
 --ignore-missing-args    ignore missing source args without error
 --delete-missing-args    delete missing source args from destination
 --ignore-errors          delete even if there are I/O errors
---force                  force deletion of dirs even if not empty
+--force                  an alias for --force-delete
+--force-delete           force deletion of directories even if not empty
+--force-change           affect user-/system-immutable files/dirs
+--force-uchange          affect user-immutable files/dirs
+--force-schange          affect system-immutable files/dirs
 --max-delete=NUM         don't delete more than NUM files
 --max-size=SIZE          don't transfer any file larger than SIZE
 --min-size=SIZE          don't transfer any file smaller than SIZE
@@ -832,6 +837,7 @@ expand it.
     recursion and want to preserve almost everything.  Be aware that it does
     **not** include preserving ACLs (`-A`), xattrs (`-X`), atimes (`-U`),
     crtimes (`-N`), nor the finding and preserving of hardlinks (`-H`).
+    It also does **not** imply [`--file-flags`](#opt).
 
     The only exception to the above equivalence is when [`--files-from`](#opt)
     is specified, in which case [`-r`](#opt) is not implied.
@@ -1296,7 +1302,7 @@ expand it.
     Without this option, if the sending side has replaced a directory with a
     symlink to a directory, the receiving side will delete anything that is in
     the way of the new symlink, including a directory hierarchy (as long as
-    [`--force`](#opt) or [`--delete`](#opt) is in effect).
+    [`--force-delete`](#opt) or [`--delete`](#opt) is in effect).
 
     See also [`--keep-dirlinks`](#opt) for an analogous option for the
     receiving side.
@@ -1490,6 +1496,37 @@ expand it.
     Note that the `-X` option does not copy rsync's special xattr values (e.g.
     those used by [`--fake-super`](#opt)) unless you repeat the option (e.g. `-XX`).
     This "copy all xattrs" mode cannot be used with [`--fake-super`](#opt).
+
+0.  `--file-flags`
+
+    This option causes rsync to update the file flags to be the same as the
+    source files and directories (if your OS supports the **chflags**(2) system
+    call).   Some flags can only be altered by the super-user and some might
+    only be unset below a certain secure-level (usually single-user mode). It
+    will not make files alterable that are set to immutable on the receiver.
+    To do that, see [`--force-change`](#opt), [`--force-uchange`](#opt), and
+    [`--force-schange`](#opt).
+
+0.  `--force-change`
+
+    This option causes rsync to disable both user-immutable and
+    system-immutable flags on files and directories that are being updated or
+    deleted on the receiving side.  This option overrides
+    [`--force-uchange`](#opt) and [`--force-schange`](#opt).
+
+0.  `--force-uchange`
+
+    This option causes rsync to disable user-immutable flags on files and
+    directories that are being updated or deleted on the receiving side.  It
+    does not try to affect system flags.  This option overrides
+    [`--force-change`](#opt) and [`--force-schange`](#opt).
+
+0.  `--force-schange`
+
+    This option causes rsync to disable system-immutable flags on files and
+    directories that are being updated or deleted on the receiving side.  It
+    does not try to affect user flags.  This option overrides
+    [`--force-change`](#opt) and [`--force-uchange`](#opt).
 
 0.  `--chmod=CHMOD`
 
@@ -2020,8 +2057,8 @@ expand it.
     [`--ignore-missing-args`](#opt) option a step farther: each missing arg
     will become a deletion request of the corresponding destination file on the
     receiving side (should it exist).  If the destination file is a non-empty
-    directory, it will only be successfully deleted if [`--force`](#opt) or
-    [`--delete`](#opt) are in effect.  Other than that, this option is
+    directory, it will only be successfully deleted if [`--force-delete`](#opt)
+    or [`--delete`](#opt) are in effect.  Other than that, this option is
     independent of any other type of delete processing.
 
     The missing source files are represented by special file-list entries which
@@ -2032,14 +2069,14 @@ expand it.
     Tells [`--delete`](#opt) to go ahead and delete files even when there are
     I/O errors.
 
-0.  `--force`
+0.  `--force-delete`, `--force`
 
     This option tells rsync to delete a non-empty directory when it is to be
     replaced by a non-directory.  This is only relevant if deletions are not
     active (see [`--delete`](#opt) for details).
 
-    Note for older rsync versions: `--force` used to still be required when
-    using [`--delete-after`](#opt), and it used to be non-functional unless the
+    Note that some older rsync versions used to require `--force` when using
+    [`--delete-after`](#opt), and it used to be non-functional unless the
     [`--recursive`](#opt) option was also enabled.
 
 0.  `--max-delete=NUM`
@@ -3116,7 +3153,7 @@ expand it.
     also turns on the output of other verbose messages).
 
     The "%i" escape has a cryptic output that is 11 letters long.  The general
-    format is like the string `YXcstpoguax`, where **Y** is replaced by the type
+    format is like the string `YXcstpoguaxf`, where **Y** is replaced by the type
     of update being done, **X** is replaced by the file-type, and the other
     letters represent attributes that may be output if they are being modified.
 

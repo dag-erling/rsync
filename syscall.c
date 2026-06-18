@@ -45,6 +45,7 @@ extern int am_root;
 extern int am_sender;
 extern int read_only;
 extern int list_only;
+extern int force_change;
 extern int inplace;
 extern int preallocate_files;
 extern int preserve_perms;
@@ -90,7 +91,23 @@ int do_unlink(const char *path)
 {
 	if (dry_run) return 0;
 	RETURN_ERROR_IF_RO_OR_LO;
-	return unlink(path);
+	if (unlink(path) == 0)
+		return 0;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (force_change && errno == EPERM) {
+		STRUCT_STAT st;
+
+		if (do_lstat(path, &st) == 0
+		    && make_mutable(path, st.st_mode, st.st_flags, force_change) > 0) {
+			if (unlink(path) == 0)
+				return 0;
+			undo_make_mutable(path, st.st_flags);
+		}
+		/* TODO: handle immutable directories */
+		errno = EPERM;
+	}
+#endif
+	return -1;
 }
 
 /*
@@ -142,6 +159,18 @@ int do_unlink_at(const char *path)
 
 	ret = unlinkat(dfd, bname, 0);
 	e = errno;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (force_change && e == EPERM) {
+		STRUCT_STAT st;
+		if (do_lstat(path, &st) == 0
+		    && make_mutable(path, st.st_mode, st.st_flags, force_change) > 0) {
+			ret = unlinkat(dfd, bname, 0);
+			e = errno;
+			if (ret != 0)
+				undo_make_mutable(path, st.st_flags);
+		}
+	}
+#endif
 	close(dfd);
 	errno = e;
 	return ret;
@@ -399,14 +428,35 @@ int do_link_at(const char *old_path, const char *new_path)
 }
 #endif
 
-int do_lchown(const char *path, uid_t owner, gid_t group)
+int do_lchown(const char *path, uid_t owner, gid_t group, UNUSED(mode_t mode), UNUSED(uint32 file_flags))
 {
 	if (dry_run) return 0;
 	RETURN_ERROR_IF_RO_OR_LO;
 #ifndef HAVE_LCHOWN
 #define lchown chown
 #endif
-	return lchown(path, owner, group);
+	if (lchown(path, owner, group) == 0)
+		return 0;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (force_change && errno == EPERM) {
+		if (file_flags == NO_FFLAGS) {
+			STRUCT_STAT st;
+			if (do_lstat(path, &st) == 0) {
+				mode = st.st_mode;
+				file_flags = st.st_flags;
+			}
+		}
+		if (file_flags != NO_FFLAGS
+		    && make_mutable(path, mode, file_flags, force_change) > 0) {
+			int ret = lchown(path, owner, group);
+			undo_make_mutable(path, file_flags);
+			if (ret == 0)
+				return 0;
+		}
+		errno = EPERM;
+	}
+#endif
+	return -1;
 }
 
 /*
@@ -423,7 +473,7 @@ int do_lchown(const char *path, uid_t owner, gid_t group)
   Falls through to do_lchown() in the dry-run / non-daemon / chrooted /
   absolute-path / no-parent cases, identical to do_chmod_at().
 */
-int do_lchown_at(const char *fname, uid_t owner, gid_t group)
+int do_lchown_at(const char *fname, uid_t owner, gid_t group, UNUSED(mode_t mode), UNUSED(uint32 file_flags))
 {
 #ifdef AT_FDCWD
 	extern int am_daemon, am_chrooted;
@@ -437,14 +487,14 @@ int do_lchown_at(const char *fname, uid_t owner, gid_t group)
 	RETURN_ERROR_IF_RO_OR_LO;
 
 	if (!am_daemon || am_chrooted)
-		return do_lchown(fname, owner, group);
+		return do_lchown(fname, owner, group, mode, file_flags);
 
 	if (!fname || !*fname || *fname == '/')
-		return do_lchown(fname, owner, group);
+		return do_lchown(fname, owner, group, mode, file_flags);
 
 	slash = strrchr(fname, '/');
 	if (!slash)
-		return do_lchown(fname, owner, group);
+		return do_lchown(fname, owner, group, mode, file_flags);
 
 	dlen = slash - fname;
 	if (dlen >= sizeof dirpath) {
@@ -461,6 +511,23 @@ int do_lchown_at(const char *fname, uid_t owner, gid_t group)
 
 	ret = fchownat(dfd, bname, owner, group, AT_SYMLINK_NOFOLLOW);
 	e = errno;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (force_change && e == EPERM) {
+		if (file_flags == NO_FFLAGS) {
+			STRUCT_STAT st;
+			if (do_lstat(fname, &st) == 0) {
+				mode = st.st_mode;
+				file_flags = st.st_flags;
+			}
+		}
+		if (file_flags != NO_FFLAGS
+		    && make_mutable(fname, mode, file_flags, force_change) > 0) {
+			ret = fchownat(dfd, bname, owner, group, AT_SYMLINK_NOFOLLOW);
+			e = errno;
+			undo_make_mutable(fname, file_flags);
+		}
+	}
+#endif
 	close(dfd);
 	errno = e;
 	return ret;
@@ -506,7 +573,7 @@ int do_mknod(const char *pathname, mode_t mode, dev_t dev)
 			return -1;
 		close(sock);
 #ifdef HAVE_CHMOD
-		return do_chmod(pathname, mode);
+		return do_chmod(pathname, mode, 0);
 #else
 		return 0;
 #endif
@@ -618,7 +685,21 @@ int do_rmdir(const char *pathname)
 {
 	if (dry_run) return 0;
 	RETURN_ERROR_IF_RO_OR_LO;
-	return rmdir(pathname);
+	if (rmdir(pathname) == 0)
+		return 0;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (force_change && errno == EPERM) {
+		STRUCT_STAT st;
+		if (do_lstat(pathname, &st) == 0
+		    && make_mutable(pathname, st.st_mode, st.st_flags, force_change) > 0) {
+			if (rmdir(pathname) == 0)
+				return 0;
+			undo_make_mutable(pathname, st.st_flags);
+		}
+		errno = EPERM;
+	}
+#endif
+	return -1;
 }
 
 /*
@@ -664,6 +745,18 @@ int do_rmdir_at(const char *pathname)
 
 	ret = unlinkat(dfd, bname, AT_REMOVEDIR);
 	e = errno;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (force_change && e == EPERM) {
+		STRUCT_STAT st;
+		if (do_lstat(pathname, &st) == 0
+		    && make_mutable(pathname, st.st_mode, st.st_flags, force_change) > 0) {
+			ret = unlinkat(dfd, bname, AT_REMOVEDIR);
+			e = errno;
+			if (ret != 0)
+				undo_make_mutable(pathname, st.st_flags);
+		}
+	}
+#endif
 	close(dfd);
 	errno = e;
 	return ret;
@@ -758,7 +851,7 @@ int do_open_at(const char *pathname, int flags, mode_t mode)
 }
 
 #ifdef HAVE_CHMOD
-int do_chmod(const char *path, mode_t mode)
+int do_chmod(const char *path, mode_t mode, UNUSED(uint32 file_flags))
 {
 	static int switch_step = 0;
 	int code;
@@ -797,6 +890,23 @@ int do_chmod(const char *path, mode_t mode)
 			code = chmod(path, mode & CHMOD_BITS); /* DISCOURAGED FUNCTION */
 		break;
 	}
+#ifdef SUPPORT_FORCE_CHANGE
+	if (code < 0 && force_change && errno == EPERM && !S_ISLNK(mode)) {
+		if (file_flags == NO_FFLAGS) {
+			STRUCT_STAT st;
+			if (do_lstat(path, &st) == 0)
+				file_flags = st.st_flags;
+		}
+		if (file_flags != NO_FFLAGS
+		    && make_mutable(path, mode, file_flags, force_change) > 0) {
+			code = chmod(path, mode & CHMOD_BITS);
+			undo_make_mutable(path, file_flags);
+			if (code == 0)
+				return 0;
+		}
+		errno = EPERM;
+	}
+#endif
 	if (code != 0 && (preserve_perms || preserve_executability))
 		return code;
 	return 0;
@@ -830,7 +940,7 @@ int do_chmod(const char *path, mode_t mode)
   Falls back to do_chmod() for absolute paths and for paths with no parent
   component, where there is nothing to protect against.
 */
-int do_chmod_at(const char *fname, mode_t mode)
+int do_chmod_at(const char *fname, mode_t mode, UNUSED(uint32 file_flags))
 {
 #ifdef AT_FDCWD
 	extern int am_daemon, am_chrooted;
@@ -850,14 +960,14 @@ int do_chmod_at(const char *fname, mode_t mode)
 	 * already access.  Everywhere else, fall through to plain
 	 * do_chmod() to avoid the dirfd-open overhead on every call. */
 	if (!am_daemon || am_chrooted)
-		return do_chmod(fname, mode);
+		return do_chmod(fname, mode, file_flags);
 
 	if (!fname || !*fname || *fname == '/' || S_ISLNK(mode))
-		return do_chmod(fname, mode);
+		return do_chmod(fname, mode, file_flags);
 
 	slash = strrchr(fname, '/');
 	if (!slash)
-		return do_chmod(fname, mode);
+		return do_chmod(fname, mode, file_flags);
 
 	dlen = slash - fname;
 	if (dlen >= sizeof dirpath) {
@@ -872,8 +982,23 @@ int do_chmod_at(const char *fname, mode_t mode)
 	if (dfd < 0)
 		return -1;
 
-	ret = fchmodat(dfd, bname, mode, 0);
+	ret = fchmodat(dfd, bname, mode & CHMOD_BITS, 0);
 	e = errno;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (ret < 0 && force_change && e == EPERM && !S_ISLNK(mode)) {
+		if (file_flags == NO_FFLAGS) {
+			STRUCT_STAT st;
+			if (do_lstat(fname, &st) == 0)
+				file_flags = st.st_flags;
+		}
+		if (file_flags != NO_FFLAGS
+		    && make_mutable(fname, mode, file_flags, force_change) > 0) {
+			ret = fchmodat(dfd, bname, mode & CHMOD_BITS, 0);
+			e = errno;
+			undo_make_mutable(fname, file_flags);
+		}
+	}
+#endif
 	close(dfd);
 	errno = e;
 	return ret;
@@ -883,11 +1008,40 @@ int do_chmod_at(const char *fname, mode_t mode)
 }
 #endif
 
-int do_rename(const char *old_path, const char *new_path)
+#ifdef HAVE_CHFLAGS
+int do_chflags(const char *path, uint32 file_flags)
 {
 	if (dry_run) return 0;
 	RETURN_ERROR_IF_RO_OR_LO;
-	return rename(old_path, new_path);
+	return chflags(path, file_flags);
+}
+#endif
+
+int do_rename(const char *old_path, const char *new_path, UNUSED(mode_t mode), UNUSED(uint32 file_flags))
+{
+	int ret;
+
+	if (dry_run) return 0;
+	RETURN_ERROR_IF_RO_OR_LO;
+	ret = rename(old_path, new_path);
+#ifdef SUPPORT_FORCE_CHANGE
+	if (ret < 0 && force_change && errno == EPERM) {
+		if (file_flags == NO_FFLAGS) {
+			STRUCT_STAT st;
+			if (do_lstat(new_path, &st) == 0)
+				file_flags = st.st_flags;
+		}
+		if (file_flags != NO_FFLAGS
+		    && make_mutable(new_path, mode, file_flags, force_change) > 0) {
+			ret = rename(old_path, new_path);
+			undo_make_mutable(new_path, file_flags);
+			if (ret == 0)
+				return 0;
+		}
+		errno = EPERM;
+	}
+#endif
+	return ret;
 }
 
 /*
@@ -907,7 +1061,7 @@ int do_rename(const char *old_path, const char *new_path)
   parent and absolute-path cases, identical to the other do_*_at()
   wrappers.
 */
-int do_rename_at(const char *old_path, const char *new_path)
+int do_rename_at(const char *old_path, const char *new_path, UNUSED(mode_t mode), UNUSED(uint32 file_flags))
 {
 #ifdef AT_FDCWD
 	extern int am_daemon, am_chrooted;
@@ -921,16 +1075,16 @@ int do_rename_at(const char *old_path, const char *new_path)
 	RETURN_ERROR_IF_RO_OR_LO;
 
 	if (!am_daemon || am_chrooted)
-		return do_rename(old_path, new_path);
+		return do_rename(old_path, new_path, mode, file_flags);
 
 	if (!old_path || !*old_path || *old_path == '/'
 	 || !new_path || !*new_path || *new_path == '/')
-		return do_rename(old_path, new_path);
+		return do_rename(old_path, new_path, mode, file_flags);
 
 	old_slash = strrchr(old_path, '/');
 	new_slash = strrchr(new_path, '/');
 	if (!old_slash || !new_slash)
-		return do_rename(old_path, new_path);
+		return do_rename(old_path, new_path, mode, file_flags);
 
 	old_dlen = old_slash - old_path;
 	new_dlen = new_slash - new_path;
@@ -963,6 +1117,24 @@ int do_rename_at(const char *old_path, const char *new_path)
 
 	ret = renameat(old_dfd, old_bname, new_dfd, new_bname);
 	e = errno;
+#ifdef SUPPORT_FORCE_CHANGE
+	if (ret < 0 && force_change && e == EPERM) {
+		if (file_flags == NO_FFLAGS) {
+			STRUCT_STAT st;
+			if (do_lstat(new_path, &st) == 0)
+				file_flags = st.st_flags;
+		}
+		if (file_flags != NO_FFLAGS
+		    && make_mutable(new_path, mode, file_flags, force_change) > 0) {
+			ret = renameat(old_dfd, old_bname, new_dfd, new_bname);
+			e = errno;
+			undo_make_mutable(new_path, file_flags);
+			if (ret == 0)
+				return 0;
+		}
+		errno = EPERM;
+	}
+#endif
 	if (new_dfd != old_dfd)
 		close(new_dfd);
 	close(old_dfd);

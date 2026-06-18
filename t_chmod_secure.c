@@ -88,26 +88,26 @@ int main(int argc, char **argv)
 	 */
 
 	/* Scenario A: legitimate parent dir-symlink, chmod must succeed. */
-	int rc = do_chmod_at("inside_link/sentinel", 0640);
+	int rc = do_chmod_at("inside_link/sentinel", 0640, 0);
 	check("A: legit dir-symlink within tree",
 	      rc, 1, "realdir/sentinel", 0640);
 
 	/* Scenario B: parent symlink escapes the tree -- chmod must be
 	 * rejected and the outside file's mode must be unchanged. */
-	rc = do_chmod_at("escape_link/sentinel", 0666);
+	rc = do_chmod_at("escape_link/sentinel", 0666, 0);
 	check("B: parent symlink escapes tree (the attack)",
 	      rc, 0, "../trap/sentinel", 0600);
 
 	/* Scenario C: plain relative path with no symlink components,
 	 * regression check that the safe wrapper doesn't break the
 	 * normal case. */
-	rc = do_chmod_at("realdir/sentinel", 0644);
+	rc = do_chmod_at("realdir/sentinel", 0644, 0);
 	check("C: plain relative path (regression check)",
 	      rc, 1, "realdir/sentinel", 0644);
 
 	/* Scenario D: top-level file, no parent directory component.
 	 * Falls back to do_chmod(); should succeed. */
-	rc = do_chmod_at("topfile", 0640);
+	rc = do_chmod_at("topfile", 0640, 0);
 	check("D: top-level file, no parent component",
 	      rc, 1, "topfile", 0640);
 
